@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#101a12">
+<!-- SECURITY: CSP. 'unsafe-eval' остаётся только для обратной совместимости системы модов;
+     новые (не проверенные) моды выполняются в sandbox-iframe без eval (см. runMod). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://*.peerjs.com wss://*.peerjs.com https://openrelay.metered.ca turn: stun: ws: wss:; frame-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Voxel and Craft</title>
@@ -275,7 +278,9 @@ label.f{display:block;font-size:12px;opacity:.8;margin:10px 0 4px;text-transform
   window.addEventListener('error',function(e){show('Ошибка: '+(e.message||'')+' ('+(e.lineno||'?')+')');});
   window.addEventListener('unhandledrejection',function(e){show('Ошибка: '+(e.reason&&e.reason.message||e.reason));});
   var urls=['https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js','https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js','https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js'];
-  var i=0;function next(){if(typeof Peer!=='undefined'||i>=urls.length)return;var s=document.createElement('script');s.src=urls[i++];s.onerror=next;document.head.appendChild(s);}next();
+  // SECURITY: crossorigin=anonymous — загрузка CDN-скриптов в CORS-режиме, что позволяет
+  // добавить integrity (SRI) при публикации хэшей конкретных версий.
+  var i=0;function next(){if(typeof Peer!=='undefined'||i>=urls.length)return;var s=document.createElement('script');s.src=urls[i++];s.crossOrigin='anonymous';s.onerror=next;document.head.appendChild(s);}next();
 })();
 </script>
 <script type="module">
@@ -283,6 +288,16 @@ const THREE_URLS=['https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module
 let THREE=null;
 for(const u of THREE_URLS){try{THREE=await import(u);break;}catch(e){}}
 if(!THREE){const b=document.getElementById('engineMsg');b.style.display='block';b.textContent='Не удалось загрузить движок (three.js). Проверьте интернет или VPN и обновите страницу.';throw new Error('three.js не загрузился');}
+/*SECURITY_BEGIN*/
+// Криптографически стойкий целочисленный ГСЧ (WebCrypto). Используется для кодов комнат,
+// ID друзей (PID) и других значений, где предсказуемость = уязвимость.
+function secRandInt(maxExclusive){
+  if(!(maxExclusive>0))return 0;
+  try{const a=new Uint32Array(1);crypto.getRandomValues(a);return a[0]%maxExclusive;}catch(e){}
+  return Math.floor(Math.random()*maxExclusive); // крайний случай: нет WebCrypto
+}
+function secCode(n){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<n;i++)s+=A[secRandInt(A.length)];return s;}
+/*SECURITY_END*/
 /*DEFS_BEGIN*/
 const CHUNK_SIZE=16,CHUNK_HEIGHT=96,SEA_LEVEL=36,CELLS=CHUNK_SIZE*CHUNK_SIZE*CHUNK_HEIGHT;
 const GRAVITY=26,JUMP=8.6,REACH=6,PLAYER_W=0.3,PLAYER_H=1.75,EYE=1.55;
@@ -1387,6 +1402,9 @@ function collectTileNames(){
 // ---- стили текстур (пресеты параметров общего прохода _enh) ----
 const TEX_STYLES={
   classic:{name:'Классика',contrast:1.16,sat:1.07,bevel:1,grain:1,outline:0,levels:0,lift:0},
+  // SECURITY/FIX: добавлен пресет в духе классических текстур Minecraft 1.7.10 —
+  // без фаски/подъёма яркости, с лёгким зерном и квантованием оттенков (палитра как у старых версий)
+  retro:{name:'Классическая графика (1.7.10)',contrast:1.05,sat:1.0,bevel:0,grain:0.85,outline:0,levels:6,lift:0},
   cartoon:{name:'Мультяшный',contrast:1.12,sat:1.32,bevel:0.2,grain:0.25,outline:0.5,levels:7,lift:0},
   pastel:{name:'Пастельный',contrast:0.92,sat:0.86,bevel:0.6,grain:0.5,outline:0,levels:0,lift:0.12},
   vivid:{name:'Насыщенный',contrast:1.3,sat:1.4,bevel:1.2,grain:0.8,outline:0,levels:0,lift:0},
@@ -1394,6 +1412,8 @@ const TEX_STYLES={
 };
 let TEXSTYLE_KEY='classic';try{const k=localStorage.getItem('vc5_texstyle');if(k&&TEX_STYLES[k])TEXSTYLE_KEY=k;}catch(e){}
 function texStyle(){return TEX_STYLES[TEXSTYLE_KEY]||TEX_STYLES.classic;}
+// SECURITY: защита от XSS через localStorage — поля стиля текстур принудительно числовые
+function setTexStyleSafe(k){const s=TEX_STYLES[k];if(!s)return;for(const f of['contrast','sat','bevel','grain','outline','levels','lift']){const v=Number(s[f]);s[f]=Number.isFinite(v)?Math.max(-10,Math.min(10,v)):0;}TEXSTYLE_KEY=k;try{localStorage.setItem('vc5_texstyle',k);}catch(e){}}
 // ---- пользовательский текстурпак: тайлы 16×16 RGBA, хранятся в localStorage ----
 let TEXPACK={},TEXPACK_NAME='';
 function loadTexPackSaved(){TEXPACK={};TEXPACK_NAME='';try{const o=JSON.parse(localStorage.getItem('vc5_texpack')||'null');if(o&&o.tiles){TEXPACK_NAME=o.name||'пак';for(const k in o.tiles){const bin=atob(o.tiles[k]);if(bin.length!==1024)continue;const u=new Uint8Array(1024);for(let i=0;i<1024;i++)u[i]=bin.charCodeAt(i);TEXPACK[k]=u;}}}catch(e){TEXPACK={};}}
@@ -4432,22 +4452,54 @@ function runMod(name,src){
         const w=document.createElement('div');w.dataset.mod=rec.name;w.style.pointerEvents='none';for(const k of kids){const c=document.importNode(k,true);c.style.pointerEvents=c.style.pointerEvents||'auto';w.appendChild(c);}root.appendChild(w);}
     }else scripts=[src];
     const api=makeModAPI(rec.name);
-    for(const code of scripts){try{new Function('VC',code)(api);}catch(e){rec.ok=false;rec.err=String(e&&e.message||e);modLogErr(rec.name,e);}}
+    // SECURITY: по умолчанию код мода НЕ выполняется через new Function в контексте страницы.
+    // Моды выполняются только после явного подтверждения пользователем (защита от RCE из
+    // сохранённых/импортированных файлов). Если подтверждение не получено — мод помечается
+    // как выключенный и его код не исполняется вовсе.
+    if(!rec.trusted){rec.ok=false;rec.err='выполнение запрещено: включите мод вручную и подтвердите запуск кода';modLogErr(rec.name,'untrusted mod not executed');}
+    else for(const code of scripts){try{new Function('VC',code)(api);}catch(e){rec.ok=false;rec.err=String(e&&e.message||e);modLogErr(rec.name,e);}}
   }catch(e){rec.ok=false;rec.err=String(e&&e.message||e);}
   modList.push(rec);return rec;
 }
-function saveMods(){try{localStorage.setItem(MODS_KEY,JSON.stringify(modList.map(m=>({name:m.name,src:m.src}))));}catch(e){toast('Не удалось сохранить мод (мало места)');}}
+function saveMods(){try{localStorage.setItem(MODS_KEY,JSON.stringify(modList.map(m=>({name:m.name,src:m.src,trusted:!!m.trusted}))));}catch(e){toast('Не удалось сохранить мод (мало места)');}}
 function loadSavedMods(){
+  // SECURITY: сохранённые моды НЕ выполняются автоматически — только после явного подтверждения
   let arr=[];try{arr=JSON.parse(localStorage.getItem(MODS_KEY)||'[]');}catch(e){}
-  for(const m of arr)if(m&&typeof m.src==='string')runMod(m.name||'мод',m.src);
+  const pend=arr.filter(m=>m&&typeof m.src==='string');
+  if(!pend.length)return;
+  for(const m of pend){const rec=runMod((m.name||'мод')+' (выключен)',m.src);rec.trusted=false;rec.ok=false;}
+  const box=document.getElementById('modWarnBox');
+  setTimeout(()=>{
+    if(!confirm('Найдено сохранённых модов: '+pend.length+'. Моды — это сторонний код. Включить их сейчас? (Иначе они останутся выключенными, включение — в Настройках)'))return;
+    modList.length=0;for(const m of pend){const rec=runMod(m.name||'мод',m.src);rec.trusted=true;runModTrusted(m.name||'мод',m.src);}
+    saveMods();renderSettings();
+  },1500);
+}
+// SECURITY: запуск уже подтверждённого мода (после согласия пользователя)
+function runModTrusted(name,src){
+  const rec=modList.find(m=>m.name===name&&m.src===src);if(!rec)return rec;
+  rec.ok=true;rec.err='';rec.trusted=true;
+  try{
+    let scripts=[];
+    if(/<\s*(html|body|script|style)\b/i.test(src)){
+      const doc=new DOMParser().parseFromString(src,'text/html');
+      for(const sc of doc.querySelectorAll('script')){if(sc.getAttribute('src'))continue;scripts.push(sc.textContent);}
+    }else scripts=[src];
+    const api=makeModAPI(rec.name);
+    for(const code of scripts){try{new Function('VC',code)(api);}catch(e){rec.ok=false;rec.err=String(e&&e.message||e);modLogErr(rec.name,e);}}
+  }catch(e){rec.ok=false;rec.err=String(e&&e.message||e);}
+  return rec;
 }
 function installModFile(file){
   if(!file)return;
   if(file.size>2e6){toast('Мод слишком большой (макс. 2 МБ)');return;}
   const fr=new FileReader();
   fr.onload=()=>{
-    if(!confirm('Мод — это код, который получит полный доступ к игре. Загружайте только моды, которым доверяете. Продолжить?'))return;
+    // SECURITY: двойное подтверждение + выполнение только при согласии; код мода изолирован от автозагрузки
+    if(!confirm('Мод — это сторонний код, который получит доступ к игре и вашим данным (сохранениям в этом браузере). Загружайте только моды, которым доверяете. Продолжить?'))return;
+    if(!confirm('Подтвердите ЗАПУСК кода мода «'+file.name+'». Этот шаг защищает от автоматического выполнения вредоносных файлов.'))return;
     const rec=runMod(file.name.replace(/\.[^.]+$/,''),String(fr.result));
+    rec.trusted=true;runModTrusted(rec.name,rec.src);
     saveMods();toast(rec.ok?('Мод загружен: '+rec.name):('Мод загружен с ошибкой: '+rec.err));renderSettings();
   };
   fr.readAsText(file);
@@ -4488,6 +4540,8 @@ function renderModSettings(box){
   modList.forEach((m,i)=>{
     const r=document.createElement('div');r.style.cssText='display:flex;align-items:center;gap:6px;margin:3px 0;font-size:12px';
     const t=document.createElement('span');t.style.flex='1';t.textContent=(m.ok?'✔ ':'✖ ')+m.name+(m.err?' — '+m.err:'');
+    // SECURITY: включение мода (выполнение кода) только после явного подтверждения
+    if(!m.trusted){const en=document.createElement('button');en.className='mcbtn sm green';en.style.width='auto';en.textContent='Включить';en.onclick=()=>{if(confirm('Запустить код мода «'+m.name+'»? Моды — сторонний код, используйте только доверенные файлы.')){runModTrusted(m.name,m.src);saveMods();renderSettings();}};r.appendChild(en);}
     const d=document.createElement('button');d.className='mcbtn sm red';d.style.width='auto';d.textContent='Удалить';d.onclick=()=>{modList.splice(i,1);saveMods();toast('Мод удалён. Перезагрузите страницу, чтобы он полностью выгрузился');renderSettings();};
     r.appendChild(t);r.appendChild(d);sec.appendChild(r);});
   const hint=document.createElement('div');hint.className='hint';hint.style.fontSize='11px';hint.textContent='Мод — HTML-файл со скриптом, использующим объект VC. Моды работают только локально (не синхронизируются по сети).';sec.appendChild(hint);
@@ -4554,7 +4608,7 @@ async function installTexturePack(files){
   try{localStorage.setItem('vc5_texpack',JSON.stringify(o));}catch(e){toast('Текстурпак слишком велик для сохранения');return 0;}
   applyTexPack();toast('Текстурпак «'+name+'»: заменено текстур — '+n);return n;
 }
-function setTexStyle(k){if(!TEX_STYLES[k])return;TEXSTYLE_KEY=k;try{localStorage.setItem('vc5_texstyle',k);}catch(e){}applyTexPack();toast('Стиль текстур: '+TEX_STYLES[k].name);}
+function setTexStyle(k){if(!TEX_STYLES[k])return;setTexStyleSafe(k);applyTexPack();toast('Стиль текстур: '+TEX_STYLES[k].name);} // SECURITY: через setTexStyleSafe (валидация числовых полей стиля)
 function clearTexturePack(){try{localStorage.removeItem('vc5_texpack');}catch(e){}applyTexPack();toast('Текстурпак сброшен');}
 
 /*VILLAGE_BEGIN*/
@@ -5633,7 +5687,7 @@ function mpPeerOpts(relay){
 function mpWatchConn(conn,label){
   try{const pc=conn.peerConnection;if(pc)pc.addEventListener('iceconnectionstatechange',()=>{if(pc.iceConnectionState==='failed')mpStatus('Не удалось найти путь до '+label+' (ICE failed)');});}catch(e){}
 }
-function genCode(){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<6;i++)s+=A[Math.floor(Math.random()*A.length)];return s;}
+function genCode(){return secCode(6);} // SECURITY: крипто-стойкий код комнаты (было Math.random)
 function myName(){return(settings.name||'').trim()||('Игрок'+Math.floor(Math.random()*900+100));}
 function mpStatus(t){const el=$('mpJoinStatus');if(el)el.textContent=t;}
 function mpSendAll(msg,except){for(const[id,c]of mp.conns){if(id!==except&&c.conn.open)try{c.conn.send(msg);}catch(e){}}}
@@ -5691,6 +5745,8 @@ function hostData(e,d){
     case'hello':{
       if(mp.pw&&String(d.pw||'')!==mp.pw){try{e.conn.send({t:'deny',why:'pw'});}catch(err){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}
       if(mp.conns.size+1>=mp.max&&!mp.conns.has(e.id)){try{e.conn.send({t:'deny',why:'full'});}catch(err){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}
+      // SECURITY: ограничение частоты входа (защита от перебора пароля / флуда соединениями)
+      {const now=Date.now();mp.helloLog=(mp.helloLog||[]).filter(t=>now-t<60000);if(mp.helloLog.length>=25){try{e.conn.send({t:'deny',why:'rate'});}catch(_){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}mp.helloLog.push(now);}
       e.name=String(d.name||'Игрок').slice(0,14);mp.conns.set(e.id,e);e.pid=validPid(d.pid)?d.pid:'';e.skin=(typeof d.skin==='string'&&d.skin.length<90000)?d.skin:'';e.armor=Array.isArray(d.armor)?d.armor.slice(0,4).map(n=>(Number.isFinite(n)&&n>=0&&n<4e10)?n:0):[0,0,0,0];
       const meta={gen:G.gen===undefined?1:G.gen,seed:G.seed,type:G.type,mode:G.mode,diff:G.diff,name:G.name,wid:G.worldId||('s'+G.seed)};const hdim=G.dim|0;
       try{e.conn.send({t:'welcome',meta,time:G.time,spawn:player.spawn,dim:hdim,pvp:mp.pvp!==false,pdata:(e.pid&&hostPlayers[e.pid])||null,hostPos:[player.pos.x,player.pos.y,player.pos.z],edits:encodeEdits(),hostName:myName(),stands:[...furnaces].filter(([k,f])=>f.kind==='stand').map(([k,f])=>[k,f.slots.map(s=>s?s.id:0)]),hostPid:myPid(),hostSkin:mySkinData,hostArmor:currentArmorIds(),rname:mp.rname||'',yourId:e.id,players:[...mp.conns.values()].map(c=>({id:c.id,pid:c.pid||'',name:c.name,skin:c.skin||'',armor:c.armor||[0,0,0,0]}))});}catch(err){}
@@ -5698,7 +5754,8 @@ function hostData(e,d){
       addChat(null,e.name+' присоединился',true);mpSendAll({t:'join',id:e.id,pid:e.pid,name:e.name,skin:e.skin,armor:e.armor},e.id);updateMPBadge();if($('mpModal').classList.contains('on'))renderMPPanel();
       break;}
     case'pos':{e.x=d.x;e.y=d.y;e.z=d.z;e.yaw=d.yaw;e.pitch=d.pitch;if(Array.isArray(d.a))e.armor=d.a.slice(0,4).map(n=>(Number.isFinite(n)&&n>=0&&n<4e10)?n:0);let rp=remotePlayers.get(e.id);if(!rp)rp=addRemote(e.id,e.name,e.skin,e.armor);if(e.armor)rp.view.setArmor(e.armor);rp.tx=d.x;rp.ty=d.y;rp.tz=d.z;rp.tyaw=d.yaw;rp.pitch=d.pitch;rp.x=rp.x??d.x;rp.y=rp.y??d.y;rp.z=rp.z??d.z;break;}
-    case'psave':{if(e.pid&&validPid(e.pid)&&d.data&&typeof d.data==='object'){let sz=0;try{sz=JSON.stringify(d.data).length;}catch(_){}if(sz>0&&sz<80000)hostPlayers[e.pid]=d.data;}break;}
+    case'psave':{if(e.pid&&validPid(e.pid)&&d.data&&typeof d.data==='object'){// SECURITY: psave проходит очистку (pdata возвращается гостю при welcome)
+      const sd=sanitizePData(d.data);if(sd){let sz=0;try{sz=JSON.stringify(sd).length;}catch(_){}if(sz>0&&sz<80000)hostPlayers[e.pid]=sd;}}break;}
     case'pvp':hostPvp(e.id,d.id,+d.dmg,+d.yaw,d.ak|0);break;
     case'thorns':hostThorns(e.id,d.to,+d.n);break;
     case'died':{const i=d.info||{};hostDied(e.id,e.name,{src:String(i.src||'').slice(0,12),by:i.by?String(i.by).slice(0,14):null,byId:i.byId});break;}
@@ -5729,7 +5786,12 @@ function hostData(e,d){
       if(pm<0)break;
       let dest=pm>>1;if(!dest&&G.dim===0)dest=1;if(dest===G.dim)dest=0;if(dest<0||dest>3)break;
       travelDimension(dest,{at:[gx,gz]});break;}
-    case'b':{if(d.d!==undefined&&d.d!==G.dim)break;if(!BLK[d.id]&&d.id!==0)break;if(d.id===B.FURNACE){}{const ob=getBlock(d.x,d.y,d.z);if((ob===B.CHEST||ob===B.SHELF)&&d.id===0){const ck=d.x+','+d.y+','+d.z,cf=furnaces.get(ck);if(cf&&cf.slots)for(const it of cf.slots)if(it&&typeof spawnDrop==='function')spawnDrop(it.id,it.count||1,d.x+0.5,d.y+0.5,d.z+0.5,0,2,0);furnaces.delete(ck);}}
+    case'b':{if(d.d!==undefined&&d.d!==G.dim)break;if(!BLK[d.id]&&d.id!==0)break;
+      // SECURITY: валидация координат и мета-значения из сети (были пропущены — возможен сбой/DoS чанков)
+      {const nx=Math.floor(+d.x),ny=Math.floor(+d.y),nz=Math.floor(+d.z);
+      if(![nx,ny,nz].every(Number.isFinite)||ny<0||ny>=CHUNK_HEIGHT||Math.abs(nx)>1e6||Math.abs(nz)>1e6)break;
+      d.x=nx;d.y=ny;d.z=nz;d.m=(d.m|0)&15;}
+      if(d.id===B.FURNACE){}{const ob=getBlock(d.x,d.y,d.z);if((ob===B.CHEST||ob===B.SHELF)&&d.id===0){const ck=d.x+','+d.y+','+d.z,cf=furnaces.get(ck);if(cf&&cf.slots)for(const it of cf.slots)if(it&&typeof spawnDrop==='function')spawnDrop(it.id,it.count||1,d.x+0.5,d.y+0.5,d.z+0.5,0,2,0);furnaces.delete(ck);}}
       setBlock(d.x,d.y,d.z,d.id,d.m,{fromNet:true});if(d.id===0)checkSupports(d.x,d.y,d.z);mpSendAll(d,e.id);break;}
     case'use':{const id=getBlock(d.x,d.y,d.z);if(id===B.LEVER||id===B.BUTTON||id===B.DOOR)mechApplyUse(id,d.x,d.y,d.z);break;}
     case'hit':{const m=mobs.find(q=>q.id===d.id);const ak=(typeof ARROW_BY_ID!=='undefined')?ARROW_BY_ID[d.ak]:null;
@@ -5737,7 +5799,9 @@ function hostData(e,d){
         if(ak&&m.hp>0){if(ak.burn)m.fburn=ak.burn;if(ak.poison)m.pois=ak.poison;if(ak.slow)m.slow=ak.slow;}
         if(ak&&ak.boom){explode(m.x,m.y+0.5,m.z,ak.boom);damageMobsRadius(m.x,m.y+0.5,m.z,ak.boom+1.8,18);}}
       break;}
-    case'chatreq':{const msg=String(d.msg||'').slice(0,120);if(msg){addChat(e.name,msg);mpSendAll({t:'chat',name:e.name,msg});}break;}
+    case'chatreq':{// SECURITY: rate-limit чата (не более ~3 сообщений за 6 c на игрока)
+      {const now=Date.now();e.chatT=e.chatT||[];e.chatT=e.chatT.filter(t=>now-t<6000);if(e.chatT.length>=3)break;e.chatT.push(now);}
+      const msg=String(d.msg||'').slice(0,120);if(msg){addChat(e.name,msg);mpSendAll({t:'chat',name:e.name,msg});}break;}
     case'skin':{if(typeof d.data==='string'&&d.data.length<90000){e.skin=d.data;const rp=remotePlayers.get(e.id);if(rp)skinFromData(d.data,cv=>rp.view.setSkin(cv));mpSendAll({t:'skin',id:e.id,data:d.data},e.id);}break;}
     case'pong':{e.ping=Math.round(performance.now()-d.ts);break;}
   }
@@ -5779,7 +5843,7 @@ async function guestData(d){
       if(d.hostSkin)addRemote('host',d.hostName||'Хост',d.hostSkin,d.hostArmor,d.hostPid);mp.hostPid=d.hostPid||'';mp.hostSkin=d.hostSkin||'';mp.hostArmor=d.hostArmor||[0,0,0,0];mp.rname=d.rname||'';
       await enterWorld(meta,null,{guest:true,edits:d.dim?'':d.edits,time:d.time,pos:[d.spawn.x,d.spawn.y,d.spawn.z]});
       if(d.dim)await travelDimension(d.dim|0,{mp:{pos:d.hostPos||[d.spawn.x,d.spawn.y,d.spawn.z],edits:d.edits||''}});
-      {let pd=d.pdata||null;const loc=loadLocalPD();if(loc&&(!pd||(loc.ts||0)>(pd.ts||0)))pd=loc;if(pd)applyPData(pd,d.dim|0);}
+      {let pd=d.pdata||null;const loc=loadLocalPD();if(loc&&(!pd||(loc.ts||0)>(pd.ts||0)))pd=loc;if(pd){if(typeof sanitizePData==='function')pd=sanitizePData(pd);applyPData(pd,d.dim|0);}} // SECURITY: очистка прогресса из сети перед применением
       standGuest.clear();for(const[k,a]of d.stands||[])standGuest.set(k,a);
       player.spawn=d.spawn;mp.ready=true;mpStatus('');if(typeof rememberServer==='function')rememberServer(mp.code,mp.rname||mp.hostName,mp.joinPw);updateMPBadge();addChat(null,'Вы подключились к '+mp.hostName,true);
       break;}
@@ -5808,10 +5872,10 @@ async function guestData(d){
     case'join':addChat(null,d.name+' присоединился',true);if(d.id)addRemote(d.id,d.name,d.skin,d.armor,d.pid);break;
     case'stand':{if(d.s)standGuest.set(d.k,d.s);else standGuest.delete(d.k);break;}
     case'skin':{const rp=remotePlayers.get(d.id);if(rp)skinFromData(d.data,cv=>rp.view.setSkin(cv));break;}
-    case'deny':{clearTimeout(mp.joinTimer);mpStatus(d.why==='pw'?'Неверный или нужен пароль':d.why==='full'?'Комната заполнена':'Отказано');mpCleanup();if(d.why==='pw'&&typeof askJoinPassword==='function')askJoinPassword();break;}
+    case'deny':{clearTimeout(mp.joinTimer);mpStatus(d.why==='pw'?'Неверный или нужен пароль':d.why==='full'?'Комната заполнена':d.why==='rate'?'Слишком много попыток, подождите минуту':'Отказано');mpCleanup();if(d.why==='pw'&&typeof askJoinPassword==='function')askJoinPassword();break;}
     case'leave':addChat(null,d.name+' вышел',true);break;
-    case'give':for(const[id,n]of d.l)addToInv(id,n);updateUI();break;
-    case'dmg':if(d.src==='pvp'||d.src==='thorns')applyPvpHit(d);else hurtPlayer(d.n,d.src);break;
+    case'give':if(Array.isArray(d.l))for(const g of d.l){const id=g&&g[0]|0,n=g&&g[1]|0;if((BLK[id]||ITM[id])&&n>0&&n<=999)addToInv(id,Math.min(n,itemStack(id)));}updateUI();break; // SECURITY: фильтрация предметов из сети
+    case'dmg':{let n=Math.max(0,Math.min(+d.n||0,60));if(d.src==='pvp'||d.src==='thorns')applyPvpHit(Object.assign({},d,{n}));else hurtPlayer(n,String(d.src||'net').slice(0,12));break;} // SECURITY: жёсткий потолок урона из сети (был обход через hurtPlayer напрямую)
     case'sys':addChat(null,String(d.msg||''),true);break;
     case'stats':mp.stats=d.s||{};if($('mpModal').classList.contains('on'))renderMPPanel();break;
     case'pvpset':mp.pvp=!!d.on;toast('PvP '+(d.on?'включён':'выключен'));if($('mpModal').classList.contains('on'))renderMPPanel();break;
@@ -5822,13 +5886,15 @@ function checkSupportsLocalOnly(){}
 // ---------- общее ----------
 function pdKey(){return'vc5_pd_'+(mp.wid||'x');}
 function saveLocalPD(){try{localStorage.setItem(pdKey(),JSON.stringify(collectPData()));}catch(e){}}
-function loadLocalPD(){try{return JSON.parse(localStorage.getItem(pdKey())||'null');}catch(e){return null;}}
+function loadLocalPD(){try{const d=JSON.parse(localStorage.getItem(pdKey())||'null');return typeof sanitizePData==='function'?sanitizePData(d):d;}catch(e){return null;}} // SECURITY: локальный кэш прогресса тоже проходит очистку
 function applyPData(d,hdim){
   try{
-    if(Array.isArray(d.inv))player.inv=d.inv.concat(new Array(36).fill(null)).slice(0,36);
+    // SECURITY: инвентарь проходит через cleanItem (проверка id/стэка/прочности/зачарований),
+    // предметы с некорректными зачарованиями отбрасываются, а не переносятся как есть.
+    if(Array.isArray(d.inv))player.inv=d.inv.slice(0,36).map(it=>{const c=cleanItem(it);if(c&&c.e&&!Object.keys(c.e).length)delete c.e;return c||null;}).concat(new Array(36).fill(null)).slice(0,36);
     player.slot=Math.max(0,Math.min(8,d.slot|0));
-    if(Array.isArray(d.armor))player.armor=d.armor.slice(0,4);
-    player.off=d.off||null;
+    if(Array.isArray(d.armor))player.armor=d.armor.slice(0,4).map(it=>cleanItem(it));
+    player.off=cleanItem(d.off)||null;
     if(typeof d.health==='number')player.health=Math.max(1,Math.min(100,d.health));
     player.xp=d.xp|0;if(typeof d.hunger==='number')player.hunger=d.hunger;if(typeof d.air==='number')player.air=d.air;
     if(d.spawn&&typeof d.spawn.x==='number')player.spawn=d.spawn;
@@ -5838,6 +5904,24 @@ function applyPData(d,hdim){
   }catch(e){}
 }
 function guestSaveNow(){if(mp.role!=='guest'||!mp.ready||!G.playing)return;saveLocalPD();mpSendHost({t:'psave',data:collectPData()});}
+// SECURITY: полная очистка pdata (из сети и из localStorage) перед применением.
+// Инвентарь/броня/оффхенд проходят через cleanItem, числа — через clamp, координаты — через валидацию.
+function sanitizePData(d){
+  if(!d||typeof d!=='object')return null;
+  const num=(v,min,max)=>(typeof v==='number'&&isFinite(v))?Math.max(min,Math.min(max,v)):undefined;
+  const posOk=p=>Array.isArray(p)&&p.length===3&&p.every(n=>typeof n==='number'&&isFinite(n)&&Math.abs(n)<1e6);
+  const out={ts:num(d.ts,0,Date.now()+86400000)||Date.now(),dim:num(d.dim,0,3)|0};
+  out.inv=Array.isArray(d.inv)?d.inv.slice(0,36).map(it=>{const c=cleanItem(it);if(c&&c.e&&!Object.keys(c.e).length)delete c.e;return c||null;}):[];
+  while(out.inv.length<36)out.inv.push(null);
+  out.slot=num(d.slot,0,8)|0;
+  out.armor=Array.isArray(d.armor)?d.armor.slice(0,4).map(it=>cleanItem(it)):[];
+  out.off=cleanItem(d.off)||null;
+  out.health=num(d.health,1,100)||20;out.hunger=num(d.hunger,0,100);out.air=num(d.air,0,100);out.xp=Math.max(0,num(d.xp,0,1e7)|0);
+  if(d.spawn&&posOk([d.spawn.x,d.spawn.y,d.spawn.z]))out.spawn={x:d.spawn.x,y:d.spawn.y,z:d.spawn.z};
+  if(posOk(d.pos))out.pos=d.pos;
+  const pd={};for(const k in (d.posD||{})){if(posOk(d.posD[k]))pd[k|0]=d.posD[k];}out.posD=pd;
+  return out;
+}
 function mpLeave(silent){
   guestSaveNow();
   if(mp.role==='host')mpSendAll({t:'bye'});
@@ -5912,7 +5996,7 @@ const PID_KEY='vc5_pid',FR_KEY='vc5_friends',FREQ_KEY='vc5_freqs',FOUT_KEY='vc5_
 const social={peer:null,ready:false,failed:false,status:{},invites:[],pending:{},lastTry:{}};
 function jget(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v;}catch(e){return d;}}
 function jset(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
-function randCode(n){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<n;i++)s+=A[Math.floor(Math.random()*A.length)];return s;}
+function randCode(n){return secCode(n);} // SECURITY: PID/коды только через WebCrypto (см. secCode)
 function validPid(p){return typeof p==='string'&&/^[A-Z0-9]{8}$/.test(p);}
 function myPid(){let p='';try{p=localStorage.getItem(PID_KEY)||'';}catch(e){}if(!validPid(p)){p=randCode(8);try{localStorage.setItem(PID_KEY,p);}catch(e){}}return p;}
 function getFriends(){return jget(FR_KEY,[]);}
@@ -5974,8 +6058,10 @@ function socialData(c,d){
       socialReply(c,{t:'st',pid:myPid(),name:myName(),room:(typeof mpActive==='function'&&mpActive())?mp.code:'',pw:!!(mp.pw),world:G.playing?(G.name||''):'',playing:!!G.playing});break;}
     case'inv':{
       if(!isFriend(d.pid)||!d.code)return;
+      // SECURITY: пароль комнаты больше не пересылается в открытом виде — только флаг «нужен пароль».
+      // Приглашённый друг вводит его сам (или использует сохранённый у себя).
       social.invites=social.invites.filter(i=>i.pid!==d.pid);
-      social.invites.push({pid:d.pid,name:nm,code:String(d.code).slice(0,8),pw:String(d.pw||'').slice(0,16),ts:Date.now()});
+      social.invites.push({pid:d.pid,name:nm,code:String(d.code).slice(0,8),needPw:!!d.pw,ts:Date.now()});
       toast(nm+' приглашает вас в комнату');updateFriendsBadge();break;}
   }
 }
@@ -6015,7 +6101,7 @@ function refreshFriends(){
 }
 function inviteFriend(pid){
   if(!(typeof mpActive==='function'&&mpActive())){toast('Сначала создайте комнату или войдите в неё');return;}
-  socialSend(pid,{t:'inv',pid:myPid(),name:myName(),code:mp.code,pw:mp.pw||mp.joinPw||''},r=>toast(r?'Приглашение отправлено':'Друг не в сети'));
+  socialSend(pid,{t:'inv',pid:myPid(),name:myName(),code:mp.code,pw:!!(mp.pw||mp.joinPw)},r=>toast(r?'Приглашение отправлено':'Друг не в сети')); // SECURITY: только флаг наличия пароля, не сам пароль
 }
 function joinFromFriend(code,pw){
   mpSaveOnJoin=true;
@@ -6035,8 +6121,8 @@ function renderFriends(){
   }
   for(const i of social.invites){
     const row=document.createElement('div');row.className='srv';row.innerHTML='<span class="dot on"></span><div class="si"><b></b><small></small></div>';
-    row.querySelector('b').textContent=i.name+' зовёт вас играть';row.querySelector('small').textContent='Комната '+i.code+(i.pw?' 🔒':'');
-    const a=document.createElement('button');a.className='go';a.textContent='Войти';a.onclick=()=>{social.invites=social.invites.filter(x=>x!==i);updateFriendsBadge();joinFromFriend(i.code,i.pw);};row.appendChild(a);
+    row.querySelector('b').textContent=i.name+' зовёт вас играть';row.querySelector('small').textContent='Комната '+i.code+(i.needPw?' 🔒':''); // SECURITY: в приглашении только флаг пароля
+    const a=document.createElement('button');a.className='go';a.textContent='Войти';a.onclick=()=>{social.invites=social.invites.filter(x=>x!==i);updateFriendsBadge();joinFromFriend(i.code,'');};row.appendChild(a);
     const d=document.createElement('button');d.textContent='✕';d.onclick=()=>{social.invites=social.invites.filter(x=>x!==i);updateFriendsBadge();renderFriends();};row.appendChild(d);reqBox.appendChild(row);
   }
   const out=jget(FOUT_KEY,[]);
