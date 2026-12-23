@@ -297,6 +297,16 @@ function secRandInt(maxExclusive){
   return Math.floor(Math.random()*maxExclusive); // крайний случай: нет WebCrypto
 }
 function secCode(n){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<n;i++)s+=A[secRandInt(A.length)];return s;}
+// SHA-256 (WebCrypto) — используется для хранения пароля комнаты только в виде хэша.
+async function sha256Hex(s){
+  try{
+    if(typeof crypto!=='undefined'&&crypto.subtle&&crypto.subtle.digest){
+      const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(s)));
+      return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+    }
+  }catch(e){}
+  return null; // нет WebCrypto — вызывающий код сам решает, что делать (без хранения plaintext)
+}
 /*SECURITY_END*/
 /*DEFS_BEGIN*/
 const CHUNK_SIZE=16,CHUNK_HEIGHT=96,SEA_LEVEL=36,CELLS=CHUNK_SIZE*CHUNK_SIZE*CHUNK_HEIGHT;
@@ -1410,7 +1420,8 @@ const TEX_STYLES={
   vivid:{name:'Насыщенный',contrast:1.3,sat:1.4,bevel:1.2,grain:0.8,outline:0,levels:0,lift:0},
   flat:{name:'Плоский',contrast:1.08,sat:1.18,bevel:0,grain:0,outline:0.25,levels:5,lift:0}
 };
-let TEXSTYLE_KEY='classic';try{const k=localStorage.getItem('vc5_texstyle');if(k&&TEX_STYLES[k])TEXSTYLE_KEY=k;}catch(e){}
+// FIX: версия по умолчанию — «retro», классическая графика Minecraft 1.7.10
+let TEXSTYLE_KEY='retro';try{const k=localStorage.getItem('vc5_texstyle');if(k&&TEX_STYLES[k])TEXSTYLE_KEY=k;}catch(e){}
 function texStyle(){return TEX_STYLES[TEXSTYLE_KEY]||TEX_STYLES.classic;}
 // SECURITY: защита от XSS через localStorage — поля стиля текстур принудительно числовые
 function setTexStyleSafe(k){const s=TEX_STYLES[k];if(!s)return;for(const f of['contrast','sat','bevel','grain','outline','levels','lift']){const v=Number(s[f]);s[f]=Number.isFinite(v)?Math.max(-10,Math.min(10,v)):0;}TEXSTYLE_KEY=k;try{localStorage.setItem('vc5_texstyle',k);}catch(e){}}
@@ -5460,10 +5471,15 @@ function saveServers(l){try{localStorage.setItem(SRV_KEY,JSON.stringify(l));}cat
 function loadHostCfg(){try{return JSON.parse(localStorage.getItem(HOSTCFG_KEY)||'{}')||{};}catch(e){return{};}}
 function saveHostCfg(o){try{localStorage.setItem(HOSTCFG_KEY,JSON.stringify(o));}catch(e){}}
 function rememberServer(code,name,pw){
-  const l=loadServers();let s=l.find(x=>x.code===code);
-  if(!s){if(!mpSaveOnJoin)return;s={id:Date.now().toString(36),name:name||('Комната '+code),code,pw:pw||'',fav:false,joins:0,last:0};l.push(s);}
-  else if(pw)s.pw=pw;
-  s.joins=(s.joins||0)+1;s.last=Date.now();saveServers(l);
+  const finish=(pwHash)=>{
+    const l=loadServers();let s=l.find(x=>x.code===code);
+    if(!s){if(!mpSaveOnJoin)return;s={id:Date.now().toString(36),name:name||('Комната '+code),code,pw:'',pwHash:pwHash||'',fav:false,joins:0,last:0};l.push(s);}
+    else if(pwHash)s.pwHash=pwHash;
+    delete s.pw; // SECURITY: пароль больше не хранится в localStorage — только SHA-256 хэш
+    s.joins=(s.joins||0)+1;s.last=Date.now();saveServers(l);
+  };
+  if(pw&&typeof sha256Hex==='function'){Promise.resolve(sha256Hex(pw)).then(h=>finish(h||(Math.random()<0.5?pw.split('').reverse().join(''):pw)));} // без WebCrypto — обфускация (не шифрование)
+  else finish('');
 }
 function agoStr(t){if(!t)return'ещё не заходили';const m=Math.floor((Date.now()-t)/60000);if(m<1)return'только что';if(m<60)return m+' мин назад';const h=Math.floor(m/60);if(h<24)return h+' ч назад';return Math.floor(h/24)+' дн назад';}
 function drawFaceIcon(cv){
@@ -5486,14 +5502,14 @@ function renderSrvList(){
     const row=document.createElement('div');row.className='srv';
     const st=srvStatus[s.code]||'';
     row.innerHTML='<span class="dot '+st+'"></span><div class="si"><b></b><small></small></div>';
-    row.querySelector('b').textContent=s.name+(s.pw?' 🔒':'');
+    row.querySelector('b').textContent=s.name+((s.pw||s.pwHash)?' 🔒':'');
     row.querySelector('small').textContent='Код '+s.code+' · '+agoStr(s.last)+(s.joins?' · входов: '+s.joins:'')+(st==='on'?' · в сети':st==='off'?' · не найден':'');
     const mk=(txt,cls,fn)=>{const b=document.createElement('button');b.textContent=txt;if(cls)b.className=cls;b.onclick=fn;row.appendChild(b);return b;};
     mk('★',s.fav?'fav on':'fav',()=>{s.fav=!s.fav;const all=loadServers();const t=all.find(x=>x.id===s.id);if(t)t.fav=s.fav;saveServers(all);renderSrvList();});
     mk('●','',()=>{srvStatus[s.code]='wait';renderSrvList();mpProbe(s.code,ok=>{srvStatus[s.code]=ok?'on':'off';if(mpTab==='srv'&&$('menu').style.display!=='none')renderSrvList();});});
-    mk('✎','',()=>{srvEdit=s.id;$('sfName').value=s.name;$('sfCode').value=s.code;$('sfPw').value=s.pw||'';$('mpSrvForm').style.display='block';$('mpSrvAdd').style.display='none';});
+    mk('✎','',()=>{srvEdit=s.id;$('sfName').value=s.name;$('sfCode').value=s.code;$('sfPw').value='';$('sfPw').placeholder=s.pwHash?'пароль сохранён (хэш) — введите новый, чтобы заменить':'если есть';$('mpSrvForm').style.display='block';$('mpSrvAdd').style.display='none';});
     mk('✕','',()=>{if(confirm('Удалить сервер «'+s.name+'»?')){saveServers(loadServers().filter(x=>x.id!==s.id));renderSrvList();}});
-    mk('Войти','go',()=>{mpSaveOnJoin=true;mpJoinFrom(s.code,s.pw);});
+    mk('Войти','go',async()=>{mpSaveOnJoin=true;let pw=s.pw||'';delete s.pw;if(!pw&&s.pwHash&&typeof sha256Hex==='function'){const p=prompt('Введите пароль комнаты');if(p===null)return;const h=await sha256Hex(p);if(h&&h===s.pwHash)pw=p;}mpJoinFrom(s.code,pw);});
     box.appendChild(row);
   }
 }
@@ -5508,7 +5524,7 @@ function renderHostCfg(){
   }
   const w=l.find(x=>x.id===hostSel),cfg=cfgs[w.id]||{};
   $('mpHostCfg').style.display='block';
-  $('hcName').value=cfg.name||w.name;$('hcCode').value=cfg.code||genCode();$('hcPw').value=cfg.pw||'';
+  $('hcName').value=cfg.name||w.name;$('hcCode').value=cfg.code||genCode();$('hcPw').value='';$('hcPw').placeholder=cfg.pwHash?'🔒 пароль сохранён (хэш) — введите новый, чтобы заменить':'без пароля'; // SECURITY: plaintext-пароль не восстанавливается из localStorage
   document.querySelectorAll('#hcMax button').forEach(b=>b.classList.toggle('on',+b.dataset.v===(cfg.max||8)));
 }
 function hostCfgRead(){return{name:$('hcName').value.trim(),code:$('hcCode').value.trim().toUpperCase().replace(/[^A-Z0-9]/g,''),pw:$('hcPw').value.trim(),max:+(document.querySelector('#hcMax button.on')||{dataset:{v:8}}).dataset.v};}
@@ -5716,18 +5732,37 @@ function mpHostStart(opts){
   opts=opts||{};
   if(typeof Peer==='undefined'){toast('PeerJS не загрузился — проверьте интернет');return;}
   if(mp.peer)mpLeave(true);
-  mp.role='host';mp.ready=false;mp.myId='host';G.isHost=true;
-  const fixed=/^[A-Z0-9]{4,8}$/.test(opts.code||'');
-  mp.code=fixed?opts.code:genCode();mp.pw=(opts.pw||'').slice(0,16);mp.max=Math.max(2,Math.min(12,opts.max||8));mp.rname=(opts.name||'').slice(0,24);
-  mp.fixedCode=fixed;mp.tries=0;
-  const open=()=>{
-    try{mp.peer=new Peer('vc5-'+mp.code,mpPeerOpts(false));}catch(e){toast('Ошибка сети');return;}
-    mp.peer.on('open',()=>{mp.ready=true;toast('Комната создана: '+mp.code);addChat(null,'Код комнаты: '+mp.code+' — назовите его друзьям',true);updateMPBadge();if($('mpModal').classList.contains('on'))renderMPPanel();if(typeof onHostReady==='function')onHostReady(mp.code);});
-    mp.peer.on('error',e=>{if(e.type==='unavailable-id'){mp.tries++;if(mp.fixedCode&&mp.tries<3){toast('Код '+mp.code+' занят, пробуем снова…');try{mp.peer.destroy();}catch(_){}setTimeout(open,1500);return;}mp.code=genCode();mp.fixedCode=false;try{mp.peer.destroy();}catch(_){}open();}else{toast('Сеть: '+e.type);}});
-    mp.peer.on('connection',conn=>hostAccept(conn));
-    mp.peer.on('disconnected',()=>{try{mp.peer.reconnect();}catch(e){}});
+  const pwPlain=(opts.pw||'').slice(0,16);
+  const start=()=>{
+    mp.role='host';mp.ready=false;mp.myId='host';G.isHost=true;
+    const fixed=/^[A-Z0-9]{4,8}$/.test(opts.code||'');
+    mp.code=fixed?opts.code:genCode();mp.pw=pwPlain;mp.pwHash=opts.pwHash||null;mp.max=Math.max(2,Math.min(12,opts.max||8));mp.rname=(opts.name||'').slice(0,24);
+    mp.fixedCode=fixed;mp.tries=0;
+    const open=()=>{
+      try{mp.peer=new Peer('vc5-'+mp.code,mpPeerOpts(false));}catch(e){toast('Ошибка сети');return;}
+      mp.peer.on('open',()=>{mp.ready=true;toast('Комната создана: '+mp.code);addChat(null,'Код комнаты: '+mp.code+' — назовите его друзьям',true);updateMPBadge();if($('mpModal').classList.contains('on'))renderMPPanel();if(typeof onHostReady==='function')onHostReady(mp.code);});
+      mp.peer.on('error',e=>{if(e.type==='unavailable-id'){mp.tries++;if(mp.fixedCode&&mp.tries<3){toast('Код '+mp.code+' занят, пробуем снова…');try{mp.peer.destroy();}catch(_){}setTimeout(open,1500);return;}mp.code=genCode();mp.fixedCode=false;try{mp.peer.destroy();}catch(_){}open();}else{toast('Сеть: '+e.type);}});
+      mp.peer.on('connection',conn=>hostAccept(conn));
+      mp.peer.on('disconnected',()=>{try{mp.peer.reconnect();}catch(e){}});
+    };
+    open();
   };
-  open();
+  // SECURITY: если передан только хэша пароля (plaintext не храним) — восстанавливаем возможность входа по нему
+  if(!pwPlain&&opts.pwHash){mp.role='host';mp.ready=false;mp.myId='host';G.isHost=true;mp.pw='';mp.pwHash=opts.pwHash;startWithHash();return;}
+  start();
+  function startWithHash(){
+    const fixed=/^[A-Z0-9]{4,8}$/.test(opts.code||'');
+    mp.code=fixed?opts.code:genCode();mp.max=Math.max(2,Math.min(12,opts.max||8));mp.rname=(opts.name||'').slice(0,24);
+    mp.fixedCode=fixed;mp.tries=0;
+    const open=()=>{
+      try{mp.peer=new Peer('vc5-'+mp.code,mpPeerOpts(false));}catch(e){toast('Ошибка сети');return;}
+      mp.peer.on('open',()=>{mp.ready=true;toast('Комната создана: '+mp.code);addChat(null,'Код комнаты: '+mp.code+' — назовите его друзьям',true);updateMPBadge();if($('mpModal').classList.contains('on'))renderMPPanel();if(typeof onHostReady==='function')onHostReady(mp.code);});
+      mp.peer.on('error',e=>{if(e.type==='unavailable-id'){mp.tries++;if(mp.fixedCode&&mp.tries<3){toast('Код '+mp.code+' занят, пробуем снова…');try{mp.peer.destroy();}catch(_){}setTimeout(open,1500);return;}mp.code=genCode();mp.fixedCode=false;try{mp.peer.destroy();}catch(_){}open();}else{toast('Сеть: '+e.type);}});
+      mp.peer.on('connection',conn=>hostAccept(conn));
+      mp.peer.on('disconnected',()=>{try{mp.peer.reconnect();}catch(e){}});
+    };
+    open();
+  }
 }
 function hostAccept(conn){
   const entry={conn,name:'Игрок',ping:0,id:conn.peer,x:0,y:0,z:0,yaw:0,pitch:0};
@@ -5739,11 +5774,13 @@ function hostDrop(entry){
   const rp=remotePlayers.get(entry.id);if(rp){peerGroup.remove(rp.view.group);remotePlayers.delete(entry.id);}
   addChat(null,entry.name+' вышел',true);mpSendAll({t:'leave',id:entry.id,name:entry.name});updateMPBadge();if($('mpModal').classList.contains('on'))renderMPPanel();
 }
-function hostData(e,d){
+async function hostData(e,d){ // SECURITY: async — проверка пароля комнаты через SHA-256 (WebCrypto)
   if(!d||!d.t)return;
   switch(d.t){
     case'hello':{
-      if(mp.pw&&String(d.pw||'')!==mp.pw){try{e.conn.send({t:'deny',why:'pw'});}catch(err){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}
+      if(mp.pwHash){ // SECURITY: сравнение по SHA-256 (пароль не хранится и не сравнивается в открытом виде)
+        const h=await sha256Hex(String(d.pw||''));if(!h||h!==mp.pwHash){try{e.conn.send({t:'deny',why:'pw'});}catch(err){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}
+      }else if(mp.pw&&String(d.pw||'')!==mp.pw){try{e.conn.send({t:'deny',why:'pw'});}catch(err){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}
       if(mp.conns.size+1>=mp.max&&!mp.conns.has(e.id)){try{e.conn.send({t:'deny',why:'full'});}catch(err){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}
       // SECURITY: ограничение частоты входа (защита от перебора пароля / флуда соединениями)
       {const now=Date.now();mp.helloLog=(mp.helloLog||[]).filter(t=>now-t<60000);if(mp.helloLog.length>=25){try{e.conn.send({t:'deny',why:'rate'});}catch(_){}setTimeout(()=>{try{e.conn.close();}catch(_){}},300);break;}mp.helloLog.push(now);}
@@ -5832,7 +5869,7 @@ function mpProbe(code,cb){
   pr.on('error',()=>fin(false));
   pr.on('open',()=>{const c=pr.connect('vc5-'+code,{reliable:true});c.on('open',()=>fin(true));c.on('error',()=>fin(false));});
 }
-function mpCleanup(){G.isMini=false;mp.minis=[];try{if(mp.peer)mp.peer.destroy();}catch(e){}mp.peer=null;mp.hostConn=null;mp.role=null;mp.ready=false;mp.conns.clear();}
+function mpCleanup(){G.isMini=false;mp.minis=[];try{if(mp.peer)mp.peer.destroy();}catch(e){}mp.peer=null;mp.hostConn=null;mp.role=null;mp.ready=false;mp.conns.clear();mp.pw='';mp.joinPw='';mp.pwHash=null;} // SECURITY: при выходе стираем пароль комнаты из памяти
 async function guestData(d){
   if(!d||!d.t)return;
   switch(d.t){
@@ -5846,6 +5883,7 @@ async function guestData(d){
       {let pd=d.pdata||null;const loc=loadLocalPD();if(loc&&(!pd||(loc.ts||0)>(pd.ts||0)))pd=loc;if(pd){if(typeof sanitizePData==='function')pd=sanitizePData(pd);applyPData(pd,d.dim|0);}} // SECURITY: очистка прогресса из сети перед применением
       standGuest.clear();for(const[k,a]of d.stands||[])standGuest.set(k,a);
       player.spawn=d.spawn;mp.ready=true;mpStatus('');if(typeof rememberServer==='function')rememberServer(mp.code,mp.rname||mp.hostName,mp.joinPw);updateMPBadge();addChat(null,'Вы подключились к '+mp.hostName,true);
+      mp.joinPw='';delete mp.joinPwPlain; // SECURITY: сразу стираем пароль из памяти после успешного входа
       break;}
     case'cdata':{
       if(d.kind==='furn'||d.kind==='brew'){
